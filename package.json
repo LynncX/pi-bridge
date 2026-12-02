@@ -1,0 +1,22 @@
+{
+  "name": "pi-bridge",
+  "version": "0.1.0",
+  "description": "Control a running pi instance over a Unix socket (JSONL protocol)",
+  "type": "module",
+  "pi": {
+    "extensions": ["./extensions/pi-bridge.ts"]
+  },
+  "bin": {
+    "pi-bridge": "./bin/pi-bridge"
+  },
+  "scripts": {
+    "typecheck": "tsc --noEmit",
+    "cli": "tsx cli/pi-bridge.ts"
+  },
+  "devDependencies": {
+    "@earendil-works/pi-coding-agent": "^1.7.0",
+    "@types/node": "^22",
+    "tsx": "^4",
+    "typescript": "^5"
+  }
+}
