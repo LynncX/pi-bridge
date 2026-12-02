@@ -48,7 +48,7 @@ function usage(): string {
     "  list              List live pi instances (no connection)",
     "",
     "Options:",
-    "  --id <pid>          Target instance by pid (default: sole live instance)",
+    "  --id <pid|session>  Target instance by pid or sessionId (prefix ok; default: sole live instance)",
     "  --socket <path>     Explicit socket path (overrides registry)",
     "  --timeout <ms>      Response timeout (default 10000)",
     "  -h, --help          Show this help",
@@ -101,7 +101,7 @@ function resolveSocket(args: Args): string {
   const live = readRegistry();
   if (live.length === 0) fail(2, "no live pi-bridge instance (registry empty or stale)");
   const target = args.id
-    ? live.find((e) => String(e.pid) === args.id)
+    ? live.find((e) => String(e.pid) === args.id || (e.sessionId?.startsWith(args.id!) ?? false))
     : live.length === 1
       ? live[0]
       : null;
