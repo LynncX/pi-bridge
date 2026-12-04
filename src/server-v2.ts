@@ -113,6 +113,8 @@ export class PibridgeV2Server {
     this.server = createServer((conn) => this.handleConnection(conn));
     this.server.once("error", (error) => log(`server error: ${error}`));
     this.server.listen(this.socketPath, () => log(`v2 listening on ${this.socketPath} session=${this.sessionId}`));
+    process.on("uncaughtException", (error) => log(`uncaught: ${error.stack ?? error.message}`));
+    process.on("unhandledRejection", (reason) => log(`unhandled rejection: ${String(reason)}`));
   }
 
   stop(): void {
@@ -141,15 +143,9 @@ export class PibridgeV2Server {
   }
 
   private handleConnection(conn: Socket): void {
-    if (this.client && !this.client.destroyed) {
-      conn.destroy();
-      return;
-    }
-    this.client = conn;
-    const alias = this.noteParentConnection();
-    log(`parent connected as ${alias}`);
-    conn.on("error", () => {});
-    conn.on("close", () => {
+    conn.on("error", (error) => log(`parent socket error: ${error}`));
+    conn.on("close", (hadError) => {
+      log(`parent socket closed (hadError=${hadError})`);
       if (this.client === conn) this.client = null;
     });
     const decoder = new FrameDecoder(this.sessionId);
@@ -161,26 +157,42 @@ export class PibridgeV2Server {
         return;
       }
       try {
-        for (const frame of decoder.push(chunk)) void this.dispatch(frame, conn);
+        const frames = decoder.push(chunk);
+        if (frames.length && this.client !== conn) {
+          // Readiness probes connect, read the ready frame, and hang up without
+          // sending anything; only a connection that actually speaks becomes the
+          // parent client. A probe's server-side socket is not `destroyed` yet,
+          // so a `destroyed` check here would race and reject the real parent.
+          if (this.client && !this.client.destroyed) {
+            log("second parent rejected: a client already holds the channel");
+            conn.destroy(new Error("pi-bridge channel already held by another parent."));
+            return;
+          }
+          this.client = conn;
+          const alias = this.noteParentConnection();
+          log(`parent took the channel as ${alias}`);
+        }
+        for (const frame of frames) void this.dispatch(frame, conn);
       } catch (error) {
         this.ctx?.ui?.notify(`pi-bridge: ${(error as Error).message}`, "error");
         conn.destroy(error as Error);
       }
     });
-    this.sendReady();
+    this.sendReady(conn);
   }
 
-  private sendReady(): void {
+  private sendReady(conn: Socket): void {
     const ctx = this.ctx;
-    this.send({
-      type: "ready",
+    // Written to this connection directly: probes are not registered as this.client.
+    conn.write(encodeRecord({
+      v: PIBRIDGE_PROTOCOL, sessionId: this.sessionId, seq: 0, type: "ready",
       pid: process.pid,
       cwd: this.ctx?.cwd ?? process.cwd(),
       nativeSessionId: ctx ? safe(() => ctx.sessionManager.getSessionId()) : undefined,
       sessionFile: ctx ? safe(() => ctx.sessionManager.getSessionFile()) : undefined,
       model: ctx?.model?.provider && ctx.model.id ? `${ctx.model.provider}/${ctx.model.id}` : undefined,
       isIdle: ctx ? safe(() => ctx.isIdle()) : undefined,
-    });
+    }));
   }
 
   private async dispatch(frame: PibridgeFrame, conn: Socket): Promise<void> {
@@ -199,6 +211,7 @@ export class PibridgeV2Server {
         return;
       }
       case "prompt": {
+        log("prompt frame received");
         const text = typeof frame.text === "string" ? frame.text : "";
         const merged = this.mergeInjects(text);
         respond("accepted");
