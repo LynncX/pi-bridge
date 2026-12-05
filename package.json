@@ -1,24 +1,39 @@
 {
   "name": "pi-bridge",
   "version": "0.1.0",
-  "description": "Control a running pi instance over a Unix socket (JSONL protocol)",
+  "description": "Infrastructure-grade multi-client control bridge for a running pi instance (Unix socket, JSONL)",
   "type": "module",
   "pi": {
-    "extensions": ["./extensions/pi-bridge.ts"]
+    "extensions": [
+      "./extensions/pi-bridge.ts"
+    ]
   },
   "bin": {
     "pi-bridge": "./bin/pi-bridge"
   },
   "scripts": {
     "typecheck": "tsc --noEmit",
-    "test": "pnpm typecheck && bash test/e2e.sh",
+    "test": "pnpm typecheck && tsx test/unit-decoder.ts && bash test/e2e.sh",
     "test:e2e": "bash test/e2e.sh",
-    "cli": "tsx cli/pi-bridge.ts"
+    "cli": "tsx cli/pi-bridge.ts",
+    "build": "tsc -p tsconfig.build.json"
   },
   "devDependencies": {
     "@earendil-works/pi-coding-agent": "^1.7.0",
     "@types/node": "^22",
     "tsx": "^4",
     "typescript": "^5"
-  }
+  },
+  "exports": {
+    "./client": {
+      "types": "./dist/client.d.ts",
+      "default": "./dist/client.js"
+    }
+  },
+  "files": [
+    "dist",
+    "extensions",
+    "cli",
+    "src"
+  ]
 }

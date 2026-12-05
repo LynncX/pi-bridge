@@ -31,6 +31,8 @@ interface Args {
   socket?: string;
   id?: string;
   timeout: number;
+  since?: number;
+  duration?: number;
   command?: string;
   positional: string[];
   help: boolean;
@@ -40,17 +42,21 @@ function usage(): string {
   return [
     "Usage: pi-bridge [options] <command> [args...]",
     "",
-    "Commands (phase 1):",
+    "Commands:",
     "  ping              Check bridge liveness",
     "  get_state         Session/state snapshot",
     "  prompt <message>  Send a user message",
+    "  inject <text>     Buffer a message block for the next prompt",
     "  abort             Interrupt the current run",
+    "  subscribe         Stream event/settled frames to stdout (JSONL)",
     "  list              List live pi instances (no connection)",
     "",
     "Options:",
     "  --id <pid|session>  Target instance by pid or sessionId (prefix ok; default: sole live instance)",
     "  --socket <path>     Explicit socket path (overrides registry)",
     "  --timeout <ms>      Response timeout (default 10000)",
+    "  --since <seq>       subscribe/replay: start point (default: live tail / 0 for replay)",
+    "  --duration <ms>     subscribe: auto-disconnect after ms (default: run forever)",
     "  -h, --help          Show this help",
     "",
     "Exit codes: 0 ok | 1 usage | 2 no instance/socket | 3 timeout | 4 command failed",
@@ -59,12 +65,15 @@ function usage(): string {
 
 function parseArgs(argv: string[]): Args {
   const args: Args = { timeout: 10000, positional: [], help: false };
+  args.timeout = 10000;
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
     if (a === "-h" || a === "--help") args.help = true;
     else if (a === "--socket") args.socket = argv[++i];
     else if (a === "--id") args.id = argv[++i];
     else if (a === "--timeout") args.timeout = Number(argv[++i]) || 10000;
+    else if (a === "--since") args.since = Number(argv[++i]);
+    else if (a === "--duration") args.duration = Number(argv[++i]);
     else if (!args.command && !a.startsWith("-")) args.command = a;
     else args.positional.push(a);
   }
@@ -161,15 +170,25 @@ if (args.command === "list") {
   process.exit(0);
 }
 
+if (args.command === "subscribe") {
+  const socketPath = resolveSocket(args);
+  subscribeForever(socketPath, args).then(
+    () => process.exit(0),
+    (e) => fail(e.code ?? 2, e.message),
+  );
+} else {
 if (!args.command) fail(1, "missing command\n" + usage());
 
 const socketPath = resolveSocket(args);
 const extra =
   args.command === "prompt"
     ? { message: args.positional.join(" ") }
-    : {};
+    : args.command === "inject"
+      ? { messages: [{ role: "user", text: args.positional.join(" ") }] }
+      : {};
 
-if (args.command === "prompt" && !extra.message) fail(1, "prompt requires a message argument");
+if (args.command === "prompt" && args.positional.length === 0) fail(1, "prompt requires a message argument");
+if (args.command === "inject" && args.positional.length === 0) fail(1, "inject requires a text argument");
 
 request(socketPath, args.command, extra, args.timeout).then(
   (res) => {
@@ -178,3 +197,51 @@ request(socketPath, args.command, extra, args.timeout).then(
   },
   (e) => fail(e.code ?? 2, e.message),
 );
+}
+
+/** Long-lived event stream: subscribe, print every server frame as JSONL, until duration or signal. */
+async function subscribeForever(socketPath: string, args: Args): Promise<void> {
+  const decoder = new JsonlDecoder();
+  const conn = connect(socketPath);
+  return new Promise<void>((resolve, reject) => {
+    const failExit = (code: number, msg: string) => reject(Object.assign(new Error(msg), { code }));
+    const timer =
+      args.duration && args.duration > 0
+        ? setTimeout(() => {
+            conn.destroy();
+            resolve();
+          }, args.duration)
+        : null;
+    if (timer) timer.unref();
+    let acked = false;
+    conn.once("connect", () => {
+      conn.write(encodeRecord({ v: PROTOCOL_VERSION, id: randomUUID(), type: "subscribe", since: args.since }));
+    });
+    conn.on("data", (chunk: Buffer) => {
+      for (const rec of decoder.push(chunk)) {
+        const res = rec as BridgeResponse;
+        if (res && res.type === "response") {
+          if (!res.success) {
+            clearTimeout(timer!);
+            conn.destroy();
+            failExit(4, res.error ?? "subscribe failed");
+            return;
+          }
+          acked = true;
+          continue;
+        }
+        // hello/event/settled frames -> stdout
+        console.log(JSON.stringify(rec));
+      }
+    });
+    conn.once("error", (e) => {
+      clearTimeout(timer!);
+      if (!acked) failExit(2, `connection failed: ${e.message}`);
+      else resolve();
+    });
+    conn.on("close", () => {
+      clearTimeout(timer!);
+      resolve();
+    });
+  });
+}
